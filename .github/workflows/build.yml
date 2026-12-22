@@ -1,149 +1,180 @@
-name: build and test
+name: Build & Release Static TCC
 
 on:
   push:
-    branches: [ mob ]
+    tags:
+      - 'v*'
+      - 'release_*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  test-x86_64-linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 2
-    steps:
-    - uses: actions/checkout@v4
-    - name: make & test tcc (x86_64-linux)
-      run: ./configure && make && make test -k
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux targets (built statically with musl cross-compilers)
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target_os: linux
+            arch: x86_64
+            cc: x86_64-linux-musl-gcc
+            musl_pkg: musl-tools
+            ext: ""
 
-  test-x86_64-osx:
-    runs-on: macos-15-intel
-    timeout-minutes: 2
-    steps:
-    - uses: actions/checkout@v4
-    - name: make & test tcc (x86_64-osx)
-      run: ./configure && make && make test -k
+          - name: linux-arm64
+            os: ubuntu-latest
+            target_os: linux
+            arch: arm64
+            cc: aarch64-linux-musl-gcc
+            cross_url: https://musl.cc
+            ext: ""
 
-  test-aarch64-osx:
-    runs-on: macos-15
-    timeout-minutes: 2
-    steps:
-    - uses: actions/checkout@v4
-    - name: make & test tcc (aarch64-osx)
-      run: ./configure && make && make test -k
+          - name: linux-riscv64
+            os: ubuntu-latest
+            target_os: linux
+            arch: riscv64
+            cc: riscv64-linux-musl-gcc
+            cross_url: https://musl.cc
+            ext: ""
 
-  test-x86_64-win32:
-    runs-on: windows-2025
-    timeout-minutes: 6
-    steps:
-    - uses: actions/checkout@v4
-    - name: build & test (x86_64-win32)
-      shell: cmd
-      run: |
-        cd win32
-        for /f "delims=" %%i in ('vswhere.exe -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" amd64
-        call build-tcc.bat -c cl -t x86_64
-        cd ..\tests
-        call test-win32.bat all -k
+          # Windows targets (built statically via MinGW-w64)
+          - name: windows-x86_64
+            os: ubuntu-latest
+            target_os: windows
+            arch: x86_64
+            cc: x86_64-w64-mingw32-gcc
+            mingw_pkg: gcc-mingw-w64-x86-64
+            ext: ".exe"
 
-  test-i386-win32:
-    runs-on: windows-2025
-    timeout-minutes: 6
-    steps:
-    - uses: actions/checkout@v4
-    - name: build & test (i386-win32)
-      shell: cmd
-      run: |
-        cd win32
-        for /f "delims=" %%i in ('vswhere.exe -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x86
-        call build-tcc.bat -c cl -t i386
-        cd ..\tests
-        call test-win32.bat -p c:\mingw32\bin all -k
+          - name: windows-arm64
+            os: windows-latest
+            target_os: windows
+            arch: arm64
+            ext: ".exe"
 
-  test-arm64-win32:
-    runs-on: windows-11-arm
-    timeout-minutes: 6
-    steps:
-    - uses: actions/checkout@v4
-    - name: build and test (arm64-win32)
-      shell: cmd
-      run: |
-        cd win32
-        for /f "delims=" %%i in ('vswhere.exe -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" arm64
-        call build-tcc.bat -c cl -t arm64
-        cd ..\tests
-        call test-win32.bat -c clang all -k
+          # macOS targets (universal or per-arch via clang)
+          - name: macos-x86_64
+            os: macos-latest
+            target_os: macos
+            arch: x86_64
+            cc: "clang -arch x86_64"
+            ext: ""
 
-  test-armv7-linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 8
+          - name: macos-arm64
+            os: macos-latest
+            target_os: macos
+            arch: arm64
+            cc: "clang -arch arm64"
+            ext: ""
+
     steps:
-    - uses: actions/checkout@v4
-    - uses: uraimo/run-on-arch-action@v3
-      name: make & test tcc (armv7-linux)
-      with:
-        arch: armv7
-        distro: ubuntu22.04
-        githubToken: ${{ github.token }}
-        install: |
-          apt-get update -q -y
-          apt-get install -q -y gcc make
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux musl / MinGW toolchains
+        if: runner.os == 'Linux'
         run: |
-            echo "::endgroup::" # flatten 'run container'
-            ./configure && make && make test -k
+          sudo apt-get update
+          if [ -n "${{ matrix.musl_pkg }}" ]; then
+            sudo apt-get install -y ${{ matrix.musl_pkg }}
+            sudo ln -sf /usr/bin/musl-gcc /usr/local/bin/x86_64-linux-musl-gcc
+          fi
+          if [ -n "${{ matrix.mingw_pkg }}" ]; then
+            sudo apt-get install -y ${{ matrix.mingw_pkg }}
+          fi
+          if [ -n "${{ matrix.cross_url }}" ]; then
+            curl -sL "${{ matrix.cross_url }}" | sudo tar -xz -C /opt
+            CROSS_BIN=$(find /opt -maxdepth 2 -name bin -type d | head -n 1)
+            echo "$CROSS_BIN" >> $GITHUB_PATH
+          fi
 
-  test-aarch64-linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 8
-    steps:
-    - uses: actions/checkout@v4
-    - uses: uraimo/run-on-arch-action@v3
-      name: make & test tcc (aarch64-linux)
-      with:
-        arch: aarch64
-        distro: ubuntu24.04
-        githubToken: ${{ github.token }}
-        install: |
-          apt-get update -q -y
-          apt-get install -q -y gcc make
+      - name: Setup LLVM-MinGW for Windows ARM64
+        if: matrix.name == 'windows-arm64'
+        shell: pwsh
         run: |
-            echo "::endgroup::" # flatten 'run container'
-            ./configure && make && make test -k
+          $url = "https://github.com"
+          Invoke-WebRequest -Uri $url -OutFile llvm-mingw.zip
+          Expand-Archive llvm-mingw.zip -DestinationPath C:\llvm-mingw
+          $bin = (Get-ChildItem C:\llvm-mingw -Directory | Select-Object -First 1).FullName + "\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
 
-  test-riscv64-linux:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 8
-    steps:
-    - uses: actions/checkout@v4
-    - uses: uraimo/run-on-arch-action@v3
-      name: make & test tcc (riscv64-linux)
-      with:
-        arch: riscv64
-        distro: ubuntu22.04
-        githubToken: ${{ github.token }}
-        install: |
-          apt-get update -q -y
-          apt-get install -q -y gcc make
+      - name: Configure & Build TCC
+        shell: bash
         run: |
-            echo "::endgroup::" # flatten 'run container'
-            ./configure && make && make test -k
+          mkdir -p dist
 
-#  test-riscv64-linux-native:
-#    runs-on: ubuntu-24.04-riscv
-#    timeout-minutes: 8
-#    steps:
-#    - uses: actions/checkout@v4
-#    - name: make & test tcc (riscv64-linux native)
-#      run: |
-#        uname -m  # riscv64
-#        ./configure && make && make test -k
+          if [ "${{ matrix.target_os }}" = "linux" ]; then
+            ./configure \
+              --prefix=/usr/local \
+              --cpu=${{ matrix.arch }} \
+              --cc="${{ matrix.cc }}" \
+              --extra-cflags="-static -O2" \
+              --extra-ldflags="-static"
+            make -j$(nproc) tcc
+            cp tcc dist/tcc-${{ matrix.name }}
 
-  test-i386-linux:
+          elif [ "${{ matrix.target_os }}" = "windows" ]; then
+            CC_BIN="${{ matrix.cc }}"
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
+              CC_BIN="aarch64-w64-mingw32-gcc"
+            fi
+            ./configure \
+              --cpu=${{ matrix.arch }} \
+              --os=windows \
+              --cc="$CC_BIN" \
+              --extra-cflags="-O2" \
+              --extra-ldflags="-static"
+            make -j$(nproc) tcc.exe
+            cp tcc.exe dist/tcc-${{ matrix.name }}.exe
+
+          elif [ "${{ matrix.target_os }}" = "macos" ]; then
+            ./configure \
+              --cpu=${{ matrix.arch }} \
+              --cc="${{ matrix.cc }}" \
+              --extra-cflags="-O2"
+            make -j$(sysctl -n hw.ncpu) tcc
+            cp tcc dist/tcc-${{ matrix.name }}
+          fi
+
+      - name: Package Archive
+        shell: bash
+        run: |
+          cd dist
+          if [ "${{ matrix.target_os }}" = "windows" ]; then
+            7z a tcc-${{ matrix.name }}.zip tcc-${{ matrix.name }}.exe
+          else
+            chmod +x tcc-${{ matrix.name }}
+            tar -czf tcc-${{ matrix.name }}.tar.gz tcc-${{ matrix.name }}
+          fi
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tcc-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 3
     steps:
-    - uses: actions/checkout@v4
-    - name: install i386-gcc
-      run: |
-        sudo dpkg --add-architecture i386
-        sudo apt-get update -q -y
-        sudo apt-get install -q -y gcc-multilib libc6-dev:i386
-    - name: make & test tcc (i386-linux)
-      run: ./configure --cpu=i386 --cc="gcc -m32" && make && make test -k
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
